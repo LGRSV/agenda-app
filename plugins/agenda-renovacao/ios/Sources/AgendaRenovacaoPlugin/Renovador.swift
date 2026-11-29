@@ -4,6 +4,7 @@
 // Referência: SideStore/SideStore/Core/{Auth,Anisette,Operations,DeviceApi}. Parte do plugin AgendaRenovacao (AGPL-3.0).
 import Foundation
 import SideSign
+import AnisetteKit
 
 final class Renovador: @unchecked Sendable {
     static let shared = Renovador()
@@ -11,6 +12,14 @@ final class Renovador: @unchecked Sendable {
     let portal = DeveloperPortal.shared
     private let xcodeVersion = "26.0 (26A242)"   // o mesmo padrão do SideStore (AnisetteConfigManager)
     private let listaServidores = URL(string: "https://servers.sidestore.io/servers.json")!
+    // 29/11/2026: a Apple (gsa.apple.com) responde 503 a qualquer login cujo X-Mme-Client-Info tenha
+    // "com.apple.dt.Xcode" (desde set/2026) ou "macOS;" (desde 20/11/2026). Os servidores públicos ainda mandam o
+    // cabeçalho do Xcode e o padrão do AnisetteKit usa "macOS;". Valores que funcionam (SideStore, issues #1741/#1745):
+    private let clientInfoOK = "<MacBookPro13,3> <Mac OS X;27.2;26B118> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+    private let userAgentOK = "akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0"
+    private let kCabecalho = "agendaRenovacao.cabecalhoAkd"   // versão do conserto; troca = refaz o registro do aparelho
+    // Servidores de anisette de Mac primeiro: a Apple recusa os baseados em Android.
+    private let servidoresMac = ["https://new.ani.sidestore.io", "https://mac-ani.jkcoxson.com"]
     private let servidoresReserva = ["https://ani.sidestore.io", "https://ani.sidestore.app",
                                      "https://ani.sidestore.zip", "https://ani.846969.xyz"]
     let d = UserDefaults.standard
@@ -209,24 +218,38 @@ final class Renovador: @unchecked Sendable {
     // MARK: anisette (servidores remotos padrão do SideStore)
 
     private func obterAnisette() async throws -> AnisetteData {
-        var servidores: [URL] = []
+        // Uma vez só, com o conserto novo: apaga o registro do aparelho feito com o cabeçalho antigo ("Reset adi.pb").
+        if d.integer(forKey: kCabecalho) < 1 {
+            Cofre.gravar(.adiBlob, nil)
+            d.removeObject(forKey: kAnisette)
+            d.set(1, forKey: kCabecalho)
+        }
+        var servidores: [URL] = servidoresMac.compactMap { URL(string: $0) }
         if let lista = try? await AnisetteDataManager.shared.fetchServerList(from: listaServidores) {
-            servidores = lista.servers.filter { !$0.isHidden }.compactMap { URL(string: $0.address) }
+            for u in lista.servers.filter({ !$0.isHidden }).compactMap({ URL(string: $0.address) }) where !servidores.contains(u) {
+                servidores.append(u)
+            }
         }
         for s in servidoresReserva { if let u = URL(string: s), !servidores.contains(u) { servidores.append(u) } }
         let ultimo = d.string(forKey: kAnisette)
         let inicio = servidores.firstIndex(where: { $0.absoluteString == ultimo }) ?? 0
         let blob = Cofre.ler(.adiBlob).flatMap { Data(base64Encoded: $0) }
-        let (dados, novoBlob) = try await AnisetteDataManager.shared.fetchAnisetteDataWithFailover(
+        var cabecalhos = AnisetteRequestHeaders()
+        cabecalhos.clientInfo = clientInfoOK
+        cabecalhos.userAgent = userAgentOK
+        var (dados, novoBlob) = try await AnisetteDataManager.shared.fetchAnisetteDataWithFailover(
             servers: servidores,
             startIndex: inicio,
             identifier: Cofre.anisetteUUID(),
             existingAdiBlob: blob,
-            headers: nil,
+            headers: cabecalhos,
             onError: nil,
             onSuccess: { url in UserDefaults.standard.set(url.absoluteString, forKey: "agendaRenovacao.ultimoAnisette") }
         )
         if let novoBlob { Cofre.gravar(.adiBlob, novoBlob.base64EncodedString()) }
+        // O servidor devolve o cabeçalho dele (com Xcode): troca pelo que a Apple aceita antes de falar com ela.
+        dados.clientInfo = clientInfoOK
+        dados.userAgent = userAgentOK
         return dados
     }
 

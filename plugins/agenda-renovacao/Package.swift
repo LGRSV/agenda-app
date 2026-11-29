@@ -22,7 +22,9 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", "7.0.0"..<"99.0.0"),
         // Mesmo commit que o SideStore usa (submódulo Dependencies/SideSign em 26/10/2026).
-        .package(url: "https://github.com/SideStore/SideSign.git", revision: "752d1ef602aa792a432ffa1e71646dc1ecf7363c")
+        .package(url: "https://github.com/SideStore/SideSign.git", revision: "752d1ef602aa792a432ffa1e71646dc1ecf7363c"),
+        // 29/11/2026: para montar os cabeçalhos do anisette (AnisetteRequestHeaders). Mesmo pacote/branch que o SideSign usa.
+        .package(url: "https://github.com/mahee96/AnisetteKit.git", branch: "main")
     ],
     targets: [
         // Mesmo xcframework (e mesmo checksum) que o minimuxer do SideStore usa (DeviceGateway/Package.swift).
@@ -37,6 +39,7 @@ let package = Package(
                 .product(name: "Capacitor", package: "capacitor-swift-pm"),
                 .product(name: "Cordova", package: "capacitor-swift-pm"),
                 .product(name: "SideSign", package: "SideSign"),
+                .product(name: "AnisetteKit", package: "AnisetteKit"),
                 "IDevice"
             ],
             path: "ios/Sources/AgendaRenovacaoPlugin"
