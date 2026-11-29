@@ -146,7 +146,19 @@ extension Renovador {
         // 1) Apple ID e time: os mesmos da renovação (mesmo time + mesmo bundle id = mesmos dados e Keychain).
         avisar("apple", "Entrando na Apple…", 0.05)
         let emb = perfilEmbutido()
-        let (conta, s) = try await sessao()
+        let entrada: (Account, Session)
+        do {
+            entrada = try await sessao()
+        } catch {
+            // 29/11/2026: se a Apple recusar o login (ex.: o 503 de nov/2026), atualiza assim mesmo com o certificado
+            // e o perfil que já estão no iPhone, enquanto valerem. Assim um conserto sempre consegue chegar pelo GitHub.
+            if let r = try await atualizarSemLogin(lancamento: lancamento, bid: bid, atual: atual, forcar: forcar, pasta: pasta,
+                                                    pareamento: pareamento, ip: ip, portaRP: portaRP) {
+                return r
+            }
+            throw error
+        }
+        let (conta, s) = entrada
         let times = try await portal.fetchTeams(for: conta, session: s)
         guard let time = times.first(where: { $0.identifier == emb?.teamID }) ?? times.first else {
             throw FalhaRenovacao("Nenhum time de desenvolvedor nesta conta.")
@@ -210,6 +222,7 @@ extension Renovador {
         guard perfil.certificates.contains(where: { Self.mesmoSerial($0.serialNumber, chave.serialNumber) }) else {
             throw FalhaRenovacao("O perfil novo ainda não traz o certificado de assinatura. Tente de novo em alguns minutos.")
         }
+        guardarPerfil(perfil)
 
         // 6) Reassina (ResignAppOperation): bundle id do app instalado, para atualizar no lugar e manter os dados.
         avisar("assinando", "Assinando a versão \(versaoPacote)…", 0.68)
@@ -235,6 +248,77 @@ extension Renovador {
             "validade": iso(perfil.expirationDate),
             "teamId": time.identifier
         ]
+    }
+
+    // MARK: atualização sem login (29/11/2026)
+
+    static var arquivoPerfil: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("agenda-ultimo-perfil.mobileprovision")
+    }
+
+    /// Guarda o último perfil baixado da Apple (renovação ou atualização) para assinar sem login depois.
+    func guardarPerfil(_ p: ProvisioningProfile) {
+        let url = Self.arquivoPerfil
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? p.data.write(to: url, options: .atomic)
+    }
+
+    /// Certificado com chave guardado no Keychain, sem perguntar ao portal (o login pode estar fora).
+    func certificadoLocal() -> KeyStore? {
+        guard let s = Cofre.ler(.certificado), let i = s.firstIndex(of: ":"),
+              let p12 = Data(base64Encoded: String(s[s.index(after: i)...])),
+              let c = try? KeyStore(p12Data: p12, password: String(s[..<i])) else { return nil }
+        return c
+    }
+
+    /// Assina com o certificado guardado + o perfil mais novo que ainda vale e traz esse certificado
+    /// (o guardado ou o embutido no app). Devolve nil quando não dá (aí vale o erro do login).
+    private func atualizarSemLogin(lancamento: Lancamento, bid: String, atual: String, forcar: Bool, pasta: URL,
+                                   pareamento: Data, ip: String, portaRP: UInt16) async throws -> [String: Any]? {
+        guard let chave = certificadoLocal() else { return nil }
+        var candidatos: [ProvisioningProfile] = []
+        if let p = try? ProvisioningProfile(fileURL: Self.arquivoPerfil) { candidatos.append(p) }
+        if let u = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+           let p = try? ProvisioningProfile(fileURL: u) { candidatos.append(p) }
+        let validos = candidatos.filter { p in
+            p.expirationDate > Date().addingTimeInterval(3600)
+                && p.certificates.contains(where: { Self.mesmoSerial($0.serialNumber, chave.serialNumber) })
+        }
+        guard let perfil = validos.max(by: { $0.expirationDate < $1.expirationDate }) else { return nil }
+        avisar("apple", "A Apple não respondeu; atualizando com o certificado guardado neste iPhone…", 0.08)
+
+        try FileManager.default.createDirectory(at: pasta, withIntermediateDirectories: true)
+        let ipa = try await baixar(lancamento.url, para: pasta.appendingPathComponent("baixada.ipa"))
+        avisar("preparando", "Abrindo o pacote…", 0.56)
+        let appURL = try FileManager.default.unzipAppBundle(at: ipa, to: pasta.appendingPathComponent("app", isDirectory: true))
+        try? FileManager.default.removeItem(at: ipa)
+        let info = try lerInfo(appURL)
+        let bidPacote = info["CFBundleIdentifier"] as? String ?? ""
+        guard bidPacote == Self.bundleDaFonte || bidPacote == bid else {
+            throw FalhaRenovacao("O pacote baixado não é a Agenda (\(bidPacote)).")
+        }
+        let versaoPacote = info["CFBundleShortVersionString"] as? String ?? "?"
+        if !forcar && Self.comparar(versaoPacote, atual) <= 0 {
+            throw FalhaRenovacao("A release ainda traz a versão \(versaoPacote). Tente de novo em alguns minutos.")
+        }
+        avisar("assinando", "Assinando a versão \(versaoPacote) (sem login)…", 0.68)
+        try prepararPacote(appURL, bundleID: bid)
+        let time = Team(identifier: perfil.teamIdentifier, name: "Agenda", type: .free)
+        try await AppBundleSigner(team: time, keyStore: chave).signApp(at: appURL, provisioningProfiles: [perfil], progress: nil)
+        avisar("empacotando", "Empacotando…", 0.78)
+        let ipaAssinada = try FileManager.default.zipAppBundle(at: appURL, compressionLevel: .none)
+        avisar("enviando", "Enviando para o iPhone…", 0.8)
+        try await Aparelho.enviarPacote(ipaAssinada, bundleID: bid, pareamento: pareamento, ip: ip, portaRP: portaRP) { [weak self] f in
+            self?.avisar("enviando", "Enviando para o iPhone…", 0.8 + 0.15 * f)
+        }
+        d.set(["de": atual, "para": versaoPacote, "quando": Date()], forKey: Self.kAtualizacao)
+        avisar("instalando", "Instalando a versão \(versaoPacote)… o app fecha sozinho; abra de novo em seguida.", 0.96)
+        DispatchQueue.main.async { self.aoInstalar?() }
+        try await Aparelho.instalarPacote(bundleID: bid, pareamento: pareamento, ip: ip, portaRP: portaRP)
+        avisar("pronto", "Versão \(versaoPacote) instalada (sem login na Apple).", 1)
+        return ["de": atual, "para": versaoPacote, "certificadoNovo": false, "semLogin": true,
+                "validade": iso(perfil.expirationDate), "teamId": perfil.teamIdentifier]
     }
 
     // MARK: certificado

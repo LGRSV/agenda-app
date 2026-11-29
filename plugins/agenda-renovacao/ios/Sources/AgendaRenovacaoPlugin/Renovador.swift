@@ -323,6 +323,7 @@ final class Renovador: @unchecked Sendable {
 
         let perfil = try await portal.downloadProvisioningProfile(for: appID, isTeamProfile: true, subPlatform: nil,
                                                                   deviceType: .iPhone, team: time, session: s)
+        guardarPerfil(perfil)   // 29/11/2026: base da atualização sem login (Atualizador.swift)
         var aviso: String? = nil
         if let emb, !emb.certificados.isEmpty {
             let novos = Set(certificados(perfil.data))
