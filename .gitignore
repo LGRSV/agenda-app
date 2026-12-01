@@ -1,3 +1,7 @@
 node_modules/
 /ios/
 package-lock.json
+
+# pareamento do iPhone: nunca no repositorio (o PC embute no .app na hora de instalar)
+*pairing*.plist
+pareamento*.plist

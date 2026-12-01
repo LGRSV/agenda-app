@@ -43,8 +43,10 @@ enum Aparelho {
         let rp = ["private_key", "public_key", "identifier"]
         let temLockdown = lockdown.allSatisfy { p[$0] != nil }
         let temRP = rp.allSatisfy { p[$0] != nil }
-        if temLockdown { return .lockdown }
+        // iOS 17+: com os dois formatos no arquivo (o iloader exporta assim), o RemotePairing vem primeiro;
+        // o lockdown pela VPN dá "Broken pipe" no misagent nos iOS novos.
         if temRP { return .rppairing }
+        if temLockdown { return .lockdown }
         let faltam = lockdown.filter { p[$0] == nil }
         throw FalhaRenovacao("Arquivo de pareamento incompleto (faltam: \(faltam.joined(separator: ", "))).")
     }

@@ -60,7 +60,15 @@ final class Renovador: @unchecked Sendable {
 
     func apagarPareamento() { try? FileManager.default.removeItem(at: arquivoPareamento) }
 
-    func lerPareamento() -> Data? { try? Data(contentsOf: arquivoPareamento) }
+    /// Pareamento embutido no pacote do app (o PC coloca "agenda-pairing.plist" dentro do .app antes de
+    /// assinar e instalar; o arquivo nunca vai para o GitHub). Vale quando não há um escolhido pelo usuário.
+    var pareamentoEmbutido: URL? { Bundle.main.url(forResource: "agenda-pairing", withExtension: "plist") }
+
+    func lerPareamento() -> Data? {
+        if let d = try? Data(contentsOf: arquivoPareamento) { return d }
+        if let u = pareamentoEmbutido { return try? Data(contentsOf: u) }
+        return nil
+    }
 
     // MARK: perfil embutido (o que o AltStore colocou no app)
 
@@ -101,7 +109,8 @@ final class Renovador: @unchecked Sendable {
         var r: [String: Any] = [
             "bundleId": bid,
             "logado": Cofre.ler(.token) != nil || Cofre.ler(.senha) != nil,
-            "temPareamento": FileManager.default.fileExists(atPath: arquivoPareamento.path)
+            "temPareamento": FileManager.default.fileExists(atPath: arquivoPareamento.path) || pareamentoEmbutido != nil,
+            "pareamentoEmbutido": !FileManager.default.fileExists(atPath: arquivoPareamento.path) && pareamentoEmbutido != nil
         ]
         if let id = Cofre.ler(.appleID) { r["appleId"] = mascarar(id) }
         if let t = emb?.teamID { r["teamId"] = t }
