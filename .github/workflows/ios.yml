@@ -2,7 +2,8 @@ name: Compilar app iOS (sem assinatura, para o AltStore)
 
 on:
   push:
-    branches: [main]
+    # Branches de conserto compilam para teste; publicar (release e fonte) continua só no main.
+    branches: [main, 'vpn-*']
   workflow_dispatch:
 
 permissions:
