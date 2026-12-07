@@ -27,6 +27,7 @@ final class Renovador: @unchecked Sendable {
     private let kUltima = "agendaRenovacao.ultimaRenovacao"
     private let kErro = "agendaRenovacao.ultimoErro"
     private let kAnisette = "agendaRenovacao.ultimoAnisette"
+    private let kPortaRP = "agendaRenovacao.portaRemotePairing"   // última porta do RemotePairing que respondeu
 
     // 2FA: o pedido de código vai para o JS (evento) e a resposta volta por enviarCodigo().
     private let trava = NSLock()
@@ -97,6 +98,47 @@ final class Renovador: @unchecked Sendable {
         return plist["DeveloperCertificates"] as? [Data] ?? []
     }
 
+    // MARK: VPN e porta do RemotePairing
+
+    struct Caminho {
+        let tunel: Bool          // o LocalDevVPN entrega conexões ao iPhone (algum serviço respondeu)
+        let porta: UInt16?       // porta que respondeu (RemotePairing, ou 62078 no pareamento lockdown)
+        let testadas: [UInt16]
+    }
+
+    /// Testa a VPN como o SideStore (minimuxer DeviceConnectionManager.tcpProbe + resolveServicePort):
+    /// lockdown -> 62078; RemotePairing -> a porta pedida, a última que funcionou e a 49152, em paralelo e junto
+    /// com o 62078 (que diz se o túnel está de pé). Com o túnel de pé e o RemotePairing calado, descobre a porta
+    /// pelo Bonjour e guarda. Antes (1.0.19) só a 49152 era testada: porta diferente = "VPN sem resposta".
+    func caminho(ip: String, portaRP: UInt16, tipo: TipoPareamento?) async -> Caminho {
+        guard tipo == .rppairing else {
+            let ok = await Aparelho.vpnResponde(ip: ip, porta: PortaRP.lockdown)
+            return Caminho(tunel: ok, porta: ok ? PortaRP.lockdown : nil, testadas: [PortaRP.lockdown])
+        }
+        let candidatas = PortaRP.candidatas(pedida: portaRP, ultimaQueFuncionou: d.integer(forKey: kPortaRP))
+        let respostas = await withTaskGroup(of: (UInt16, Bool).self, returning: [UInt16: Bool].self) { grupo in
+            for p in candidatas + [PortaRP.lockdown] {
+                grupo.addTask { (p, await Aparelho.vpnResponde(ip: ip, porta: p)) }
+            }
+            var r: [UInt16: Bool] = [:]
+            for await (p, ok) in grupo { r[p] = ok }
+            return r
+        }
+        if let p = candidatas.first(where: { respostas[$0] == true }) {
+            d.set(Int(p), forKey: kPortaRP)
+            return Caminho(tunel: true, porta: p, testadas: candidatas)
+        }
+        guard respostas[PortaRP.lockdown] == true else {
+            return Caminho(tunel: false, porta: nil, testadas: candidatas)
+        }
+        if let p = await Aparelho.descobrirPortaRP(), !candidatas.contains(p),
+           await Aparelho.vpnResponde(ip: ip, porta: p) {
+            d.set(Int(p), forKey: kPortaRP)
+            return Caminho(tunel: true, porta: p, testadas: candidatas + [p])
+        }
+        return Caminho(tunel: true, porta: nil, testadas: candidatas)
+    }
+
     // MARK: estado
 
     func estado(ip: String, portaRP: UInt16, lerAparelho: Bool) async -> [String: Any] {
@@ -124,13 +166,16 @@ final class Renovador: @unchecked Sendable {
             tipo = try? Aparelho.tipo(de: p)
             r["tipoPareamento"] = tipo?.rawValue ?? "inválido"
         }
-        let porta = tipo == .rppairing ? portaRP : Aparelho.portaLockdown
-        let vpn = await Aparelho.vpnResponde(ip: ip, porta: porta)
-        r["vpnAtiva"] = vpn
+        let cam = await caminho(ip: ip, portaRP: portaRP, tipo: tipo)
+        r["vpnAtiva"] = cam.tunel
+        if tipo == .rppairing {
+            r["remotePairingResponde"] = cam.porta != nil
+            if let p = cam.porta { r["portaRP"] = Int(p) }
+        }
 
-        if lerAparelho, vpn, let p = lerPareamento() {
+        if lerAparelho, let porta = cam.porta, let p = lerPareamento() {
             do {
-                let perfis = try await Aparelho.perfisInstalados(pareamento: p, ip: ip, portaRP: portaRP)
+                let perfis = try await Aparelho.perfisInstalados(pareamento: p, ip: ip, portaRP: porta)
                 let meus = perfis.compactMap { try? ProvisioningProfile(data: $0) }.filter { combina($0, bid: bid) }
                 if let melhor = meus.map({ $0.expirationDate }).max() {
                     r["validadeNoAparelho"] = iso(melhor)
@@ -306,9 +351,9 @@ final class Renovador: @unchecked Sendable {
             throw FalhaRenovacao("Importe o arquivo de pareamento (pairing file) primeiro.")
         }
         let tipo = try Aparelho.tipo(de: pareamento)
-        let porta = tipo == .rppairing ? portaRP : Aparelho.portaLockdown
-        guard await Aparelho.vpnResponde(ip: ip, porta: porta) else {
-            throw FalhaRenovacao("A VPN do LocalDevVPN não está respondendo em \(ip). Ligue o LocalDevVPN e tente de novo.")
+        let cam = await caminho(ip: ip, portaRP: portaRP, tipo: tipo)
+        guard let portaRP = cam.porta else {
+            throw FalhaRenovacao(PortaRP.mensagemSemResposta(ip: ip, tunel: cam.tunel, testadas: cam.testadas))
         }
         guard let bid = Bundle.main.bundleIdentifier else { throw FalhaRenovacao("Sem bundle id.") }
         let emb = perfilEmbutido()

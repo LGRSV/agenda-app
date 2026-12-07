@@ -81,6 +81,57 @@ enum Aparelho {
         }
     }
 
+    /// Acha a porta do RemotePairing pelo Bonjour (_remotepairing._tcp), como o SideStore
+    /// (BonjourDiscoveryManager.resolveFirstService, preferindo a interface lo0). A porta não é fixa em 49152.
+    /// Precisa de NSBonjourServices + NSLocalNetworkUsageDescription no Info.plist (o CI põe) e da permissão
+    /// de Rede Local (o iOS pergunta na primeira vez). nil se não achar no prazo.
+    static func descobrirPortaRP(prazo: TimeInterval = 3) async -> UInt16? {
+        final class Busca: @unchecked Sendable {
+            private let trava = NSLock()
+            private var feito = false
+            var conexao: NWConnection?
+            func primeira() -> Bool { trava.lock(); defer { trava.unlock() }; if feito { return false }; feito = true; return true }
+        }
+        let filaBusca = DispatchQueue(label: "agenda.renovacao.bonjour")
+        let parametros = NWParameters.tcp
+        parametros.includePeerToPeer = true
+        let browser = NWBrowser(for: .bonjour(type: "_remotepairing._tcp", domain: nil), using: parametros)
+        return await withCheckedContinuation { (cont: CheckedContinuation<UInt16?, Never>) in
+            let busca = Busca()
+            let fim: (UInt16?) -> Void = { porta in
+                guard busca.primeira() else { return }
+                browser.cancel()
+                busca.conexao?.cancel()
+                cont.resume(returning: porta)
+            }
+            let portaResolvida: (NWConnection) -> UInt16? = { c in
+                if case .hostPort(_, let p)? = c.currentPath?.remoteEndpoint, p.rawValue > 0 { return p.rawValue }
+                return nil
+            }
+            browser.browseResultsChangedHandler = { resultados, _ in
+                guard busca.conexao == nil else { return }
+                let lista = Array(resultados)
+                guard let i = PortaRP.escolherServico(lista.map { r in r.interfaces.map { $0.name } }) else { return }
+                let c = NWConnection(to: lista[i].endpoint, using: .tcp)
+                busca.conexao = c
+                c.pathUpdateHandler = { _ in if let p = portaResolvida(c) { fim(p) } }
+                c.stateUpdateHandler = { estado in
+                    switch estado {
+                    case .ready, .waiting: if let p = portaResolvida(c) { fim(p) }
+                    case .failed: fim(nil)
+                    default: break
+                    }
+                }
+                c.start(queue: filaBusca)
+            }
+            browser.stateUpdateHandler = { estado in
+                if case .failed = estado { fim(nil) }
+            }
+            browser.start(queue: filaBusca)
+            filaBusca.asyncAfter(deadline: .now() + prazo) { fim(nil) }
+        }
+    }
+
     // MARK: misagent
 
     static func instalarPerfil(_ perfil: Data, pareamento: Data, ip: String, portaRP: UInt16) async throws {

@@ -23,6 +23,12 @@ jobs:
           xcodebuild -version
           swift --version
 
+      - name: Testes (porta do RemotePairing)
+        run: |
+          swiftc -o /tmp/portarp plugins/agenda-renovacao/ios/Sources/AgendaRenovacaoPlugin/PortaRP.swift \
+                 plugins/agenda-renovacao/Testes/main.swift
+          /tmp/portarp
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -78,6 +84,10 @@ jobs:
           pb "Add :CFBundleURLTypes:0:CFBundleURLName string com.lgrsv.agenda"
           pb "Add :CFBundleURLTypes:0:CFBundleURLSchemes array"
           pb "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string agenda-lgrsv"
+          # Renovação: descobre a porta do RemotePairing pelo Bonjour, como o SideStore (a porta não é fixa em 49152).
+          pb "Add :NSLocalNetworkUsageDescription string A Agenda procura o serviço de pareamento do próprio iPhone para renovar e atualizar o app pelo LocalDevVPN."
+          pb "Add :NSBonjourServices array"
+          pb "Add :NSBonjourServices:0 string _remotepairing._tcp"
           /usr/libexec/PlistBuddy -c "Print" "$P"
 
       - name: Ícone

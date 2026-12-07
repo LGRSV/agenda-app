@@ -132,9 +132,9 @@ extension Renovador {
             throw FalhaRenovacao("Importe o arquivo de pareamento (pairing file) primeiro.")
         }
         let tipo = try Aparelho.tipo(de: pareamento)
-        let porta = tipo == .rppairing ? portaRP : Aparelho.portaLockdown
-        guard await Aparelho.vpnResponde(ip: ip, porta: porta) else {
-            throw FalhaRenovacao("A VPN do LocalDevVPN não está respondendo em \(ip). Ligue o LocalDevVPN e tente de novo.")
+        let cam = await caminho(ip: ip, portaRP: portaRP, tipo: tipo)
+        guard let portaRP = cam.porta else {
+            throw FalhaRenovacao(PortaRP.mensagemSemResposta(ip: ip, tunel: cam.tunel, testadas: cam.testadas))
         }
         guard let bid = Bundle.main.bundleIdentifier else { throw FalhaRenovacao("Sem bundle id.") }
         let atual = versaoInstalada
